@@ -5,13 +5,11 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  clearDemo,
   createOrdersFromInput,
   deleteOrder,
   getOrder,
   listOrders,
   pollSingleOrder,
-  startDemo,
   startPoller,
   stopPoller,
 } from './src/orders.mjs';
@@ -118,7 +116,6 @@ async function handleApi(req, res, url) {
       return sendJson(res, 400, { error: 'Masukkan share link Grab terlebih dahulu' });
     }
     const created = await createOrdersFromInput(input);
-    // Single-link calls return the order object directly (compatible with Android & existing clients)
     if (created.length === 1) {
       return sendJson(res, 201, created[0]);
     }
@@ -144,16 +141,6 @@ async function handleApi(req, res, url) {
   // Aggregate stats (WIB)
   if (p === '/api/stats' && req.method === 'GET') {
     return sendJson(res, 200, getStats());
-  }
-
-  // Multi-order live simulation endpoints
-  if (p === '/api/demo/start' && req.method === 'POST') {
-    const orders = startDemo();
-    return sendJson(res, 201, { orders, count: orders.length });
-  }
-  if (p === '/api/demo/clear' && req.method === 'POST') {
-    const cleared = clearDemo();
-    return sendJson(res, 200, { ok: true, cleared });
   }
 
   return sendJson(res, 404, { error: 'Endpoint tidak ditemukan' });
@@ -213,7 +200,6 @@ export function createServer() {
   });
 }
 
-// Start server when run directly
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const server = createServer();

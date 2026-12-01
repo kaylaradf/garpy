@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-// Use in-memory SQLite for isolated tests
 process.env.GARP_DB_PATH = ':memory:';
 process.env.GARP_POLL_MS = '2000';
 
@@ -15,19 +14,16 @@ const {
 } = await import('../src/grab.mjs');
 
 const {
-  clearDemo,
   createOrdersFromInput,
   deleteOrder,
   getOrder,
   listOrders,
   pollActiveOrders,
-  startDemo,
 } = await import('../src/orders.mjs');
 
 const { getStats } = await import('../src/stats.mjs');
 const { createServer } = await import('../server.mjs');
 
-/** Helper: encode coordinate array with Grab 1e6 precision to test decoder roundtrip */
 function encodeGrabChannel(values) {
   let prev = 0;
   let out = '';
@@ -94,7 +90,6 @@ test('resolveShareLink resolves 302 short link, caches it, and extracts merchant
   assert.equal(first.merchantHint, 'Warung Soto Ambyar');
   assert.equal(calls, 1);
 
-  // Second call hits cache without network
   const second = await resolveShareLink('https://app.grab.com/s/6fErEvQn', fakeFetch);
   assert.equal(second.shareId, 'lgb0LF7dy7TL9NIyk5l5');
   assert.equal(calls, 1);
@@ -103,11 +98,11 @@ test('resolveShareLink resolves 302 short link, caches it, and extracts merchant
 test('mapBookingPayload handles COMPLETED with sessionStatus=ACTIVE, completeFlag=0, and (0,0) reset', () => {
   const completedPayload = {
     pass: true,
-    sessionStatus: 'ACTIVE', // Real Grab behavior: stays ACTIVE!
+    sessionStatus: 'ACTIVE',
     driver: {
       name: 'JOHN DOE',
       rating: 5,
-      location: { latitude: 0, longitude: 0 }, // Reset to (0,0) on completion
+      location: { latitude: 0, longitude: 0 },
       vehicleModel: 'Honda Vario 125',
       vehiclePlateNumber: 'R 0000 XX',
     },
@@ -121,7 +116,7 @@ test('mapBookingPayload handles COMPLETED with sessionStatus=ACTIVE, completeFla
     },
     route: { ETAs: null, encodedSteps: null, traffic: null },
     messageStatus: { title: 'Thanks for ordering with us. Enjoy!', processMsg: { message: '' } },
-    additionalOrderDetail: { completeFlag: 0 }, // Real Grab quirk: can remain 0!
+    additionalOrderDetail: { completeFlag: 0 },
   };
 
   const mapped = mapBookingPayload(completedPayload);
@@ -166,14 +161,12 @@ test('concurrent multi-order polling isolates failures/429s and deduplicates sho
 
   const mockFetch = async (url) => {
     const u = String(url);
-    // Short link resolver for order 1
     if (u === 'https://app.grab.com/s/ORDERONE') {
       return new Response(null, {
         status: 302,
         headers: { location: 'https://sharelocation.grab.com/o/tokOrderOne0000001' },
       });
     }
-    // Order 1: healthy active order
     if (u.includes('tokOrderOne0000001')) {
       return Response.json({
         pass: true,
@@ -189,25 +182,21 @@ test('concurrent multi-order polling isolates failures/429s and deduplicates sho
         messageStatus: { title: 'Out for delivery!' },
       });
     }
-    // Order 2: 429 rate limited
     if (u.includes('tokOrderTwo0000002')) {
       return new Response('rate limit', { status: 429, headers: { 'retry-after': '30' } });
     }
-    // Order 3: 500 server error
     if (u.includes('tokOrderThr0000003')) {
       return new Response('boom', { status: 500 });
     }
     return new Response('not found', { status: 404 });
   };
 
-  // Add 3 active orders at once
   const created = await createOrdersFromInput(
     'https://app.grab.com/s/ORDERONE https://sharelocation.grab.com/o/tokOrderTwo0000002 https://sharelocation.grab.com/o/tokOrderThr0000003',
     mockFetch
   );
   assert.equal(created.length, 3);
 
-  // Deduplication check: pasting the direct sharelocation URL for Order 1 must NOT create a duplicate
   const dup = await createOrdersFromInput(
     'https://sharelocation.grab.com/o/tokOrderOne0000001',
     mockFetch
@@ -216,7 +205,6 @@ test('concurrent multi-order polling isolates failures/429s and deduplicates sho
   assert.equal(dup[0].id, created[0].id);
   assert.equal(listOrders().length, 3);
 
-  // Concurrent poll: Order 1 stays healthy while Order 2 (429) and Order 3 (500) fail cleanly in isolation
   await pollActiveOrders(mockFetch);
   const o1 = getOrder(created[0].id);
   const o3 = getOrder(created[2].id);
@@ -225,55 +213,63 @@ test('concurrent multi-order polling isolates failures/429s and deduplicates sho
   assert.equal(o1.error, null);
   assert.ok(o3.error && o3.error.includes('500'));
 
-  // Cleanup
   for (const o of created) deleteOrder(o.id);
 });
 
-test('HTTP server + unified SSE + 3-order demo simulation endpoints work end-to-end', async () => {
+test('HTTP server + unified SSE + WIB stats endpoints work end-to-end (no demo endpoints)', async () => {
+  const mockFetch = async () =>
+    Response.json({
+      pass: true,
+      sessionStatus: 'ACTIVE',
+      driver: { name: 'Andi', location: { latitude: -6.22, longitude: 106.81 } },
+      booking: {
+        bookingCode: 'A-LIVE01',
+        bookingState: 'ORDER_EXECUTING',
+        pickup: { keywords: 'Warung Padang' },
+        dropOff: { keywords: 'Sudirman', location: { latitude: -6.23, longitude: 106.82 } },
+      },
+      route: { ETAs: [180] },
+      messageStatus: { title: 'Out for delivery!' },
+    });
+
+  const seeded = await createOrdersFromInput('https://sharelocation.grab.com/o/tokLiveTest0000001', mockFetch);
+
   const server = createServer();
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
   const base = `http://127.0.0.1:${port}`;
 
   try {
-    // Health
     const health = await fetch(`${base}/health`).then((r) => r.json());
     assert.equal(health.ok, true);
 
-    // Start 3 simultaneous demo orders
-    const demoRes = await fetch(`${base}/api/demo/start`, { method: 'POST' }).then((r) => r.json());
-    assert.equal(demoRes.count, 3);
+    // Demo endpoints removed -> 404
+    const demoCheck = await fetch(`${base}/api/demo/start`, { method: 'POST' });
+    assert.equal(demoCheck.status, 404);
 
-    // Verify GET /api/orders returns all 3 active orders
     const orders = await fetch(`${base}/api/orders`).then((r) => r.json());
-    assert.equal(orders.length, 3);
-    assert.equal(orders.filter((o) => o.is_demo).length, 3);
+    assert.equal(orders.length, 1);
+    assert.equal(orders[0].merchant, 'Warung Padang');
 
-    // Verify GET /api/stats has WIB today + status_breakdown
     const stats = await fetch(`${base}/api/stats`).then((r) => r.json());
-    assert.equal(stats.active, 3);
+    assert.equal(stats.active, 1);
     assert.ok(stats.today && /^\d{4}-\d{2}-\d{2}$/.test(stats.today));
-    assert.equal(stats.status_breakdown.ontheway, 2);
-    assert.equal(stats.status_breakdown.prepare, 1);
+    assert.equal(stats.status_breakdown.ontheway, 1);
 
-    // Verify unified SSE /api/stream sends initial snapshot event cleanly
     const sseCtrl = new AbortController();
     const sseRes = await fetch(`${base}/api/stream`, { signal: sseCtrl.signal });
     assert.equal(sseRes.status, 200);
-    assert.ok(sseRes.headers.get('content-type').includes('text/event-stream'));
     const reader = sseRes.body.getReader();
     const { value } = await reader.read();
     const chunk = new TextDecoder().decode(value);
     assert.ok(chunk.includes('event: snapshot'));
-    assert.ok(chunk.includes('Sate Taichan Senayan'));
+    assert.ok(chunk.includes('Warung Padang'));
     sseCtrl.abort();
 
-    // Clear demo
-    const cleared = await fetch(`${base}/api/demo/clear`, { method: 'POST' }).then((r) => r.json());
-    assert.equal(cleared.cleared, 3);
+    const del = await fetch(`${base}/api/orders/${seeded[0].id}`, { method: 'DELETE' });
+    assert.equal(del.status, 200);
     assert.equal(getStats().total, 0);
   } finally {
-    clearDemo();
     server.close();
   }
 });

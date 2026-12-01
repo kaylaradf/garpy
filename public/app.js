@@ -1,6 +1,6 @@
 /* ==========================================================================
-   GARP v2 Frontend — Unified SSE Multi-Order State Engine
-   Zero EventSource leaks · Synchronous Light/Dark Map & Chart · WIB Timezone
+   GARP v2.1 Frontend — Unified SSE Multi-Order State Engine
+   Alternatif A Mobile Layout · Zero-Leak SSE · Persistent Light/Dark Routes
    ========================================================================== */
 (() => {
   'use strict';
@@ -8,15 +8,14 @@
   const ACTIVE_STATUSES = new Set(['prepare', 'allocated', 'ontheway']);
   const STATUS_LABEL = {
     prepare: 'Disiapkan',
-    allocated: 'Driver ke resto',
-    ontheway: 'Dalam perjalanan',
+    allocated: 'Ke resto',
+    ontheway: 'Melaju',
     completed: 'Tiba',
     delivered: 'Tiba',
     cancelled: 'Batal',
     expired: 'Kedaluwarsa',
   };
 
-  // Distinct deterministic palette for simultaneous active orders on the map
   const ORDER_COLORS = [
     '#009e52', // Emerald
     '#2563eb', // Ocean Blue
@@ -33,7 +32,7 @@
 
   /* ---------- Application State (Single Source of Truth) ---------- */
   const state = {
-    orders: new Map(), // id -> order object
+    orders: new Map(),
     stats: null,
     selectedId: null,
     page: 'map',
@@ -44,6 +43,7 @@
     sseConnected: false,
     drawerOrderId: null,
     initialBoundsFitted: false,
+    sheetCollapsed: window.innerWidth <= 900,
   };
 
   const $ = (sel) => document.querySelector(sel);
@@ -89,8 +89,14 @@
     if (sec == null || !Number.isFinite(sec)) return '—';
     if (sec <= 0) return 'Tiba';
     if (sec < 60) return `${Math.round(sec)} dtk`;
-    const mins = Math.round(sec / 60);
-    return `${mins} mnt`;
+    return `${Math.round(sec / 60)} mnt`;
+  }
+
+  function fmtEtaShort(sec) {
+    if (sec == null || !Number.isFinite(sec)) return '—';
+    if (sec <= 0) return 'Tiba';
+    if (sec < 60) return `${Math.round(sec)}d`;
+    return `${Math.round(sec / 60)}m`;
   }
 
   function rupiah(n) {
@@ -117,15 +123,7 @@
     return sortedOrders().filter(isActiveOrder);
   }
 
-  function hasDemoOrders() {
-    for (const o of state.orders.values()) {
-      if (o.is_demo) return true;
-    }
-    return false;
-  }
-
   function colorForOrder(id) {
-    // Assign stable distinct colors based on active index first, falling back to hash
     const actives = activeOrders();
     const idx = actives.findIndex((o) => o.id === id);
     if (idx >= 0) return ORDER_COLORS[idx % ORDER_COLORS.length];
@@ -146,7 +144,7 @@
       el.style.transform = 'translateY(6px)';
       el.style.transition = 'opacity 0.2s, transform 0.2s';
       setTimeout(() => el.remove(), 220);
-    }, 3400);
+    }, 3200);
   }
 
   /* ---------- API Client ---------- */
@@ -164,7 +162,7 @@
     return data;
   }
 
-  /* ---------- Theme Management (Synced with MapLibre & Chart.js) ---------- */
+  /* ---------- Theme Management (Fixes disappearing route paths on switch!) ---------- */
   function applyTheme(theme, { persist = true } = {}) {
     state.theme = theme === 'dark' ? 'dark' : 'light';
     document.documentElement.setAttribute('data-theme', state.theme);
@@ -172,22 +170,25 @@
       try { localStorage.setItem('garp-theme', state.theme); } catch {}
     }
 
-    // Sync MapLibre base style cleanly
     if (map && mapLoadedTheme !== state.theme) {
       mapLoadedTheme = state.theme;
       mapStyleReady = false;
-      map.setStyle(MAP_STYLES[state.theme]);
+      // CRITICAL: diff: false forces MapLibre v4 to cleanly reload the target style
+      // and fire style.load reliably so custom GeoJSON route layers are always restored.
+      map.setStyle(MAP_STYLES[state.theme], { diff: false });
     }
 
-    // Sync Chart.js if analytics tab is visible
     if (state.page === 'analytics') {
       renderAnalytics();
     }
   }
 
-  $('#btn-theme').addEventListener('click', () => {
+  function toggleTheme() {
     applyTheme(state.theme === 'dark' ? 'light' : 'dark');
-  });
+  }
+
+  $('#btn-theme').addEventListener('click', toggleTheme);
+  $('#btn-map-theme').addEventListener('click', toggleTheme);
 
   /* ---------- Unified SSE Connection (1 Stream for ALL Orders) ---------- */
   let sseSource = null;
@@ -204,7 +205,7 @@
       label.textContent = 'Live';
     } else if (status === 'offline') {
       pill.classList.add('offline');
-      label.textContent = 'Menyambung ulang…';
+      label.textContent = 'Menyambung…';
     } else {
       label.textContent = 'Menghubungkan…';
     }
@@ -250,7 +251,6 @@
         const prev = state.orders.get(order.id);
         state.orders.set(order.id, order);
 
-        // Notify user gently when an active order completes
         if (prev && isActiveOrder(prev) && !isActiveOrder(order)) {
           toast(`${order.merchant || 'Pesanan'}: ${STATUS_LABEL[order.status] || order.status}`);
         }
@@ -258,7 +258,7 @@
         reconcileSelection();
         renderHeaderBadges();
         renderMapState();
-        if (state.page === 'orders') renderOrdersTable();
+        if (state.page === 'orders') renderOrdersList();
         if (state.drawerOrderId === order.id) openDetailDrawer(order.id, { fetchFresh: false });
       } catch (e) {
         console.error('[sse order]', e);
@@ -288,7 +288,6 @@
       try { es.close(); } catch {}
       if (sseSource === es) sseSource = null;
 
-      // Exponential reconnect with HTTP fallback fetch
       const delay = sseBackoffMs;
       sseBackoffMs = Math.min(sseBackoffMs * 2, 15000);
       sseReconnectTimer = setTimeout(() => {
@@ -312,10 +311,6 @@
     } catch {}
   }
 
-  /**
-   * Ensures state.selectedId always points to a valid active order when active orders exist.
-   * NEVER overrides a user's current active selection when another order updates.
-   */
   function reconcileSelection() {
     const actives = activeOrders();
     if (actives.length === 0) {
@@ -334,9 +329,17 @@
   let map = null;
   let mapStyleReady = false;
   let mapLoadedTheme = null;
-  const driverMarkers = new Map(); // orderId -> maplibregl.Marker
-  const pickupMarkers = new Map(); // orderId -> maplibregl.Marker
-  const destMarkers = new Map();   // orderId -> maplibregl.Marker
+  const driverMarkers = new Map();
+  const pickupMarkers = new Map();
+  const destMarkers = new Map();
+
+  function ensureRoutesRestored() {
+    if (!map) return;
+    if (!map.isStyleLoaded()) return;
+    mapStyleReady = true;
+    setupRouteLayers();
+    renderMapRoutes();
+  }
 
   function initMap() {
     if (map) return;
@@ -361,6 +364,19 @@
       renderMapRoutes();
     });
 
+    // Redundant safety hooks so route paths NEVER vanish after a Light/Dark switch
+    map.on('styledata', () => {
+      if (map.isStyleLoaded() && (!map.getSource('routes-bg') || !map.getSource('routes-selected'))) {
+        ensureRoutesRestored();
+      }
+    });
+
+    map.on('idle', () => {
+      if ((!map.getSource('routes-bg') || !map.getSource('routes-selected')) && activeOrders().length > 0) {
+        ensureRoutesRestored();
+      }
+    });
+
     map.on('load', () => {
       mapStyleReady = true;
       setupRouteLayers();
@@ -374,48 +390,54 @@
 
   function setupRouteLayers() {
     if (!map || !mapStyleReady) return;
-    if (map.getSource('routes-bg')) return;
-
     const emptyFc = { type: 'FeatureCollection', features: [] };
 
-    // Non-selected active routes (clean subtle background lines)
-    map.addSource('routes-bg', { type: 'geojson', data: emptyFc });
-    map.addLayer({
-      id: 'routes-bg-line',
-      type: 'line',
-      source: 'routes-bg',
-      layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: {
-        'line-color': ['get', 'color'],
-        'line-width': 3.5,
-        'line-opacity': 0.38,
-      },
-    });
+    if (!map.getSource('routes-bg')) {
+      map.addSource('routes-bg', { type: 'geojson', data: emptyFc });
+    }
+    if (!map.getLayer('routes-bg-line')) {
+      map.addLayer({
+        id: 'routes-bg-line',
+        type: 'line',
+        source: 'routes-bg',
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': ['get', 'color'],
+          'line-width': 3.5,
+          'line-opacity': 0.4,
+        },
+      });
+    }
 
-    // Selected active route (road-snapped + traffic segments + soft casing)
-    map.addSource('routes-selected', { type: 'geojson', data: emptyFc });
-    map.addLayer({
-      id: 'routes-sel-casing',
-      type: 'line',
-      source: 'routes-selected',
-      layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: {
-        'line-color': state.theme === 'dark' ? '#0d1117' : '#ffffff',
-        'line-width': 8,
-        'line-opacity': 0.78,
-      },
-    });
-    map.addLayer({
-      id: 'routes-sel-line',
-      type: 'line',
-      source: 'routes-selected',
-      layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: {
-        'line-color': ['get', 'color'],
-        'line-width': 4.5,
-        'line-opacity': 0.96,
-      },
-    });
+    if (!map.getSource('routes-selected')) {
+      map.addSource('routes-selected', { type: 'geojson', data: emptyFc });
+    }
+    if (!map.getLayer('routes-sel-casing')) {
+      map.addLayer({
+        id: 'routes-sel-casing',
+        type: 'line',
+        source: 'routes-selected',
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': state.theme === 'dark' ? '#0d1117' : '#ffffff',
+          'line-width': 8,
+          'line-opacity': 0.8,
+        },
+      });
+    }
+    if (!map.getLayer('routes-sel-line')) {
+      map.addLayer({
+        id: 'routes-sel-line',
+        type: 'line',
+        source: 'routes-selected',
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': ['get', 'color'],
+          'line-width': 4.5,
+          'line-opacity': 0.96,
+        },
+      });
+    }
   }
 
   function buildRouteFeatures(order, baseColor) {
@@ -427,7 +449,6 @@
 
     if (!pts || pts.length < 2) return [];
 
-    // If traffic array matches segments, split into smooth colored segments (0=baseColor, 1=congested red-amber)
     if (Array.isArray(order.traffic) && order.traffic.length === pts.length - 1) {
       const features = [];
       let segStart = 0;
@@ -461,7 +482,9 @@
 
   function renderMapRoutes() {
     if (!map || !mapStyleReady) return;
-    setupRouteLayers();
+    if (!map.getSource('routes-bg') || !map.getSource('routes-selected')) {
+      setupRouteLayers();
+    }
 
     const actives = activeOrders();
     const bgFeatures = [];
@@ -472,7 +495,6 @@
       if (o.id === state.selectedId) {
         selFeatures.push(...buildRouteFeatures(o, color));
       } else {
-        // Non-selected routes use a single clean LineString in their own order color
         const pts = Array.isArray(o.route) && o.route.length > 1
           ? o.route.map(([lat, lng]) => [lng, lat])
           : (o.driver_lat != null && o.dest_lat != null
@@ -519,7 +541,6 @@
     if (!map) return;
     const actives = activeOrders();
 
-    // 1. Driver markers (all active orders with valid coordinates)
     const driverEntries = actives
       .filter((o) => o.driver_lat != null && o.driver_lng != null)
       .map((o) => [
@@ -559,7 +580,6 @@
       }
     );
 
-    // 2. Pickup (Restaurant) & Dropoff (Customer) pins for the selected active order
     const sel = state.selectedId ? state.orders.get(state.selectedId) : null;
     const selActive = sel && isActiveOrder(sel);
     const selColor = selActive ? colorForOrder(sel.id) : '#009e52';
@@ -609,7 +629,7 @@
     );
   }
 
-  function fitBoundsForPoints(pts, { maxZoom = 16, duration = 700 } = {}) {
+  function fitBoundsForPoints(pts, { maxZoom = 16, duration = 650 } = {}) {
     if (!map || !pts.length) return;
     const bounds = pts.reduce(
       (b, coord) => b.extend(coord),
@@ -618,8 +638,8 @@
     const isMobile = window.innerWidth <= 900;
     map.fitBounds(bounds, {
       padding: isMobile
-        ? { top: 82, bottom: 240, left: 40, right: 40 }
-        : { top: 84, bottom: 90, left: 410, right: 70 },
+        ? { top: 72, bottom: state.sheetCollapsed ? 130 : 280, left: 36, right: 36 }
+        : { top: 76, bottom: 80, left: 400, right: 64 },
       maxZoom,
       duration,
     });
@@ -660,15 +680,21 @@
     }
   }
 
-  /* ---------- Render Active Switcher & Floating Inspector ---------- */
+  /* ---------- Render Active Switcher & Floating Mini Sheet ---------- */
+  function syncSheetCollapseClass() {
+    const card = $('#inspector-card');
+    const isMobile = window.innerWidth <= 900;
+    card.classList.toggle('collapsed', isMobile ? state.sheetCollapsed : false);
+  }
+
   function renderActiveSwitcher() {
     const actives = activeOrders();
     const wrap = $('#active-switcher');
-    const actions = $('#toolbar-actions');
+    const fitBtn = $('#btn-fit-all');
     const empty = $('#map-empty');
 
     empty.classList.toggle('hidden', actives.length > 0);
-    actions.classList.toggle('hidden', actives.length === 0);
+    fitBtn.classList.toggle('hidden', actives.length === 0);
 
     if (actives.length === 0) {
       wrap.innerHTML = '';
@@ -678,13 +704,12 @@
     wrap.innerHTML = actives.map((o) => {
       const color = colorForOrder(o.id);
       const selected = o.id === state.selectedId;
-      const eta = fmtEta(o.eta_seconds);
       return `
         <button class="order-chip ${selected ? 'selected' : ''}" data-select-id="${esc(o.id)}" style="--chip-color:${color}" type="button" role="tab" aria-selected="${selected}">
           <span class="chip-dot"></span>
           <span class="chip-name">${esc(o.merchant || 'Pesanan Grab')}</span>
-          ${o.multi_stop ? '<span class="chip-multi" title="Driver membawa lebih dari 1 pesanan">2×</span>' : ''}
-          <span class="chip-eta">${esc(eta)}</span>
+          ${o.multi_stop ? '<span class="chip-multi" title="Double order">2×</span>' : ''}
+          <span class="chip-eta">${esc(fmtEtaShort(o.eta_seconds))}</span>
         </button>
       `;
     }).join('');
@@ -704,19 +729,17 @@
     }
 
     card.classList.remove('hidden');
+    syncSheetCollapseClass();
     const color = colorForOrder(order.id);
 
     $('#ic-color-dot').style.background = color;
-    $('#ic-code').textContent = order.booking_code || order.id;
-    $('#ic-demo-tag').classList.toggle('hidden', !order.is_demo);
     $('#ic-merchant').textContent = order.merchant || 'Menunggu data merchant…';
-    $('#ic-sub').textContent = [order.driver_vehicle, order.driver_plate].filter(Boolean).join(' · ') || 'Mencari driver…';
+    $('#ic-sub').textContent = [order.driver_name, order.driver_plate].filter(Boolean).join(' · ') || 'Mencari driver…';
 
     const badge = $('#ic-badge');
     badge.textContent = STATUS_LABEL[order.status] || order.status;
     badge.className = `status-pill ${order.status}`;
 
-    // Driver photo (S3 presigned) with safe fallback to scooter SVG
     const img = $('#ic-photo');
     const scooter = $('#ic-scooter');
     if (order.driver_photo) {
@@ -744,7 +767,6 @@
     $('#ic-caveat').classList.toggle('hidden', !(order.multi_stop && order.eta_seconds > 0));
 
     const pct = Math.min(100, Math.max(0, Math.round(order.progress ?? 0)));
-    $('#ic-pct').textContent = `${pct}%`;
     const bar = $('#ic-progress');
     bar.style.width = `${pct}%`;
     bar.style.background = color;
@@ -760,7 +782,7 @@
 
     const grabLink = $('#ic-open-grab');
     grabLink.href = order.link || '#';
-    grabLink.classList.toggle('hidden', !order.link || order.is_demo);
+    grabLink.classList.toggle('hidden', !order.link);
   }
 
   function renderMapState() {
@@ -770,7 +792,6 @@
     renderMapRoutes();
   }
 
-  /* ---------- Header Badges & Demo Button State ---------- */
   function renderHeaderBadges() {
     const count = activeOrders().length;
     const navBadge = $('#nav-active-badge');
@@ -779,18 +800,12 @@
     mobBadge.textContent = String(count);
     navBadge.classList.toggle('hidden', count === 0);
     mobBadge.classList.toggle('hidden', count === 0);
-
-    const demoBtn = $('#btn-demo-toggle');
-    const demoLbl = $('#demo-btn-label');
-    const demoOn = hasDemoOrders();
-    demoBtn.classList.toggle('demo-active', demoOn);
-    demoLbl.textContent = demoOn ? 'Hapus Demo' : 'Simulasi';
   }
 
   /* ==========================================================================
-     PAGE 2: ORDERS TABLE
+     PAGE 2: ORDERS COMPACT LIST (Zero Horizontal Scroll on Mobile)
      ========================================================================== */
-  const PAGE_SIZE = 12;
+  const PAGE_SIZE = 15;
 
   function filteredOrders() {
     const q = state.search.toLowerCase().trim();
@@ -806,87 +821,99 @@
     });
   }
 
-  function renderOrdersTable() {
+  function renderOrdersList() {
     const list = filteredOrders();
     const total = list.length;
     const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
     if (state.orderPage > pages) state.orderPage = pages;
 
     const slice = list.slice((state.orderPage - 1) * PAGE_SIZE, state.orderPage * PAGE_SIZE);
-    $('#orders-subtitle').textContent = `${state.orders.size} total pesanan tercatat · ${activeOrders().length} aktif sekarang`;
+    $('#orders-subtitle').textContent = `${state.orders.size} total · ${activeOrders().length} aktif`;
 
-    const tbody = $('#orders-tbody');
+    const container = $('#orders-list');
     const empty = $('#orders-empty');
     const pager = $('#orders-pager');
 
     empty.classList.toggle('hidden', slice.length > 0);
     pager.classList.toggle('hidden', total <= PAGE_SIZE);
 
-    tbody.innerHTML = slice.map((o) => {
+    container.innerHTML = slice.map((o) => {
       const active = isActiveOrder(o);
       const color = active ? colorForOrder(o.id) : null;
+      const statusText = STATUS_LABEL[o.status] || o.status;
+      const etaChip = active && o.eta_seconds != null ? ` · ${fmtEtaShort(o.eta_seconds)}` : '';
+      const compactInfo = [fmtWibDateTime(o.created_at), o.driver_name || o.booking_code].filter(Boolean).join(' · ');
+
       return `
-        <tr data-open-id="${esc(o.id)}">
-          <td>
-            <div class="td-merchant">
-              ${color ? `<span class="ic-color-dot" style="background:${color}"></span>` : ''}
-              <span>${esc(o.merchant || 'Menunggu data…')}</span>
-              ${o.is_demo ? '<span class="ic-demo-tag">SIM</span>' : ''}
+        <div class="order-row" role="listitem" data-open-id="${esc(o.id)}">
+          <!-- Line 1 (Mobile) / Column 1 (Desktop) -->
+          <div class="or-main">
+            <div class="or-top-line">
+              <div class="or-title">
+                ${color ? `<span class="ic-color-dot" style="background:${color}"></span>` : ''}
+                <span class="or-name">${esc(o.merchant || 'Menunggu data…')}</span>
+              </div>
+              <span class="status-pill mobile-only ${esc(o.status)}">${esc(statusText + etaChip)}</span>
             </div>
-            <div class="td-sub mono">${esc(o.booking_code || o.id)}</div>
-          </td>
-          <td>
-            <span class="status-pill ${esc(o.status)}">${esc(STATUS_LABEL[o.status] || o.status)}</span>
-            ${active && o.eta_seconds != null ? `<div class="td-sub mono">${esc(fmtEta(o.eta_seconds))}</div>` : ''}
-          </td>
-          <td>
-            <div>${esc(o.driver_name || '—')}</div>
-            <div class="td-sub mono">${esc(o.driver_plate || '')}</div>
-          </td>
-          <td class="mono">${esc(fmtWibDateTime(o.created_at))}</td>
-          <td class="col-actions">
-            <div class="row-actions">
+            <div class="or-sub mono or-desktop-only">${esc(o.booking_code || o.id)}</div>
+          </div>
+
+          <!-- Desktop-only Columns -->
+          <div class="or-status or-desktop-only">
+            <span class="status-pill ${esc(o.status)}">${esc(statusText)}</span>
+            ${active && o.eta_seconds != null ? `<span class="or-eta mono">${esc(fmtEtaShort(o.eta_seconds))}</span>` : ''}
+          </div>
+          <div class="or-driver or-desktop-only">${esc(o.driver_name || '—')}</div>
+          <div class="or-time mono or-desktop-only">${esc(fmtWibDateTime(o.created_at))}</div>
+          <div class="or-actions or-desktop-only">
+            ${active ? `<button class="btn-secondary sm" data-map-id="${esc(o.id)}" type="button">Peta</button>` : ''}
+            <button class="btn-ghost sm" data-detail-id="${esc(o.id)}" type="button">Detail</button>
+            <button class="btn-ghost sm" data-del-id="${esc(o.id)}" type="button" title="Hapus" aria-label="Hapus">✕</button>
+          </div>
+
+          <!-- Line 2 (Mobile-only compact metadata + mini buttons) -->
+          <div class="or-mobile-meta">
+            <span class="or-mobile-info mono">${esc(compactInfo)}</span>
+            <div class="or-mobile-btns">
               ${active ? `<button class="btn-secondary sm" data-map-id="${esc(o.id)}" type="button">Peta</button>` : ''}
-              <button class="btn-ghost sm" data-detail-id="${esc(o.id)}" type="button">Detail</button>
-              <button class="btn-ghost sm" data-del-id="${esc(o.id)}" type="button" title="Hapus pesanan" aria-label="Hapus">✕</button>
+              <button class="btn-ghost sm" data-del-id="${esc(o.id)}" type="button" aria-label="Hapus">✕</button>
             </div>
-          </td>
-        </tr>
+          </div>
+        </div>
       `;
     }).join('');
 
-    // Wire row & button clicks cleanly
-    tbody.querySelectorAll('tr[data-open-id]').forEach((tr) => {
-      tr.addEventListener('click', (e) => {
+    container.querySelectorAll('.order-row[data-open-id]').forEach((row) => {
+      row.addEventListener('click', (e) => {
         if (e.target.closest('button')) return;
-        openDetailDrawer(tr.dataset.openId);
+        openDetailDrawer(row.dataset.openId);
       });
     });
-    tbody.querySelectorAll('[data-map-id]').forEach((btn) => {
+    container.querySelectorAll('[data-map-id]').forEach((btn) => {
       btn.addEventListener('click', () => {
         setPage('map');
         selectOrder(btn.dataset.mapId, { fly: true });
       });
     });
-    tbody.querySelectorAll('[data-detail-id]').forEach((btn) => {
+    container.querySelectorAll('[data-detail-id]').forEach((btn) => {
       btn.addEventListener('click', () => openDetailDrawer(btn.dataset.detailId));
     });
-    tbody.querySelectorAll('[data-del-id]').forEach((btn) => {
+    container.querySelectorAll('[data-del-id]').forEach((btn) => {
       btn.addEventListener('click', () => handleDeleteOrder(btn.dataset.delId));
     });
 
     if (total > PAGE_SIZE) {
       const start = (state.orderPage - 1) * PAGE_SIZE + 1;
       const end = Math.min(total, state.orderPage * PAGE_SIZE);
-      $('#pager-info').textContent = `Menampilkan ${start}–${end} dari ${total}`;
+      $('#pager-info').textContent = `${start}–${end} / ${total}`;
       const btns = $('#pager-btns');
       btns.innerHTML = `
         <button class="pager-btn" id="pg-prev" ${state.orderPage <= 1 ? 'disabled' : ''}>‹</button>
         <span class="pager-btn active mono">${state.orderPage}/${pages}</span>
         <button class="pager-btn" id="pg-next" ${state.orderPage >= pages ? 'disabled' : ''}>›</button>
       `;
-      $('#pg-prev')?.addEventListener('click', () => { state.orderPage--; renderOrdersTable(); });
-      $('#pg-next')?.addEventListener('click', () => { state.orderPage++; renderOrdersTable(); });
+      $('#pg-prev')?.addEventListener('click', () => { state.orderPage--; renderOrdersList(); });
+      $('#pg-next')?.addEventListener('click', () => { state.orderPage++; renderOrdersList(); });
     }
   }
 
@@ -930,7 +957,6 @@
     $('#kpi-avg-eta').textContent = avgEtaStr;
     $('#kpi-avg-eta-pill').textContent = `ETA ${avgEtaStr}`;
 
-    // 30-day series
     const series = buildLast30Days(s.daily);
     const sum30 = series.reduce((acc, d) => acc + d.count, 0);
     const peak = series.reduce((best, d) => (d.count > (best?.count ?? -1) ? d : best), null);
@@ -947,8 +973,7 @@
 
     if (typeof Chart !== 'undefined') {
       if (dailyChart) dailyChart.destroy();
-      const canvas = $('#chart-daily');
-      dailyChart = new Chart(canvas, {
+      dailyChart = new Chart($('#chart-daily'), {
         type: 'bar',
         data: {
           labels: series.map((d) => d.label),
@@ -998,7 +1023,6 @@
       });
     }
 
-    // Top Merchants
     const topEl = $('#top-merchants');
     const top = (s.top_merchants || []).slice(0, 5);
     if (!top.length) {
@@ -1015,7 +1039,6 @@
       `).join('');
     }
 
-    // Status Distribution
     const distEl = $('#status-dist');
     const bd = s.status_breakdown || {};
     const rows = [
@@ -1040,7 +1063,7 @@
   }
 
   /* ==========================================================================
-     PAGE 4: ADD LINK (Supports Multi-Link & Raw Share Text)
+     PAGE 4: ADD LINK
      ========================================================================== */
   const GRAB_URL_PREVIEW_RE = /https:\/\/(?:app\.grab\.com\/(?:s\/[A-Za-z0-9_-]+|open\?[^\s<>()]+)|sharelocation\.grab\.com\/o\/[A-Za-z0-9]+)/gi;
 
@@ -1067,7 +1090,7 @@
         updateDetectedUrls();
       }
     } catch {
-      toast('Izinkan akses clipboard atau tempel manual (Ctrl+V)', 'err');
+      toast('Izinkan akses clipboard atau tempel manual', 'err');
     }
   });
 
@@ -1102,8 +1125,8 @@
 
       const first = created[0];
       fb.textContent = created.length > 1
-        ? `${created.length} pesanan berhasil ditambahkan dan sedang dipantau.`
-        : `Pesanan "${first.merchant || first.id}" berhasil dipantau!`;
+        ? `${created.length} pesanan berhasil ditambahkan.`
+        : `Pesanan "${first.merchant || first.id}" mulai dipantau!`;
       fb.className = 'form-feedback ok';
 
       if (first) {
@@ -1129,10 +1152,9 @@
      ========================================================================== */
   async function openDetailDrawer(id, { fetchFresh = true } = {}) {
     state.drawerOrderId = id;
-    const backdrop = $('#detail-backdrop');
-    backdrop.classList.remove('hidden');
+    $('#detail-backdrop').classList.remove('hidden');
 
-    let order = state.orders.get(id);
+    const order = state.orders.get(id);
     if (order) renderDrawerContents(order);
 
     if (fetchFresh) {
@@ -1196,7 +1218,7 @@
     $('#drawer-foot').innerHTML = `
       <button class="btn-danger sm" id="dr-delete" type="button">Hapus</button>
       <div style="display:flex;gap:8px">
-        ${!o.is_demo && o.link ? `<a class="btn-secondary sm" href="${esc(o.link)}" target="_blank" rel="noopener noreferrer">Buka Grab</a>` : ''}
+        ${o.link ? `<a class="btn-secondary sm" href="${esc(o.link)}" target="_blank" rel="noopener noreferrer">Buka Grab</a>` : ''}
         ${active ? `<button class="btn-primary sm" id="dr-focus" type="button">Lihat di Peta</button>` : ''}
       </div>
     `;
@@ -1234,36 +1256,11 @@
   }
 
   /* ==========================================================================
-     DEMO / SIMULATION CONTROLS (3 Simultaneous Active Orders)
-     ========================================================================== */
-  async function toggleDemo() {
-    const demoOn = hasDemoOrders();
-    try {
-      if (demoOn) {
-        await apiRequest('/api/demo/clear', { method: 'POST' });
-        toast('Simulasi dibersihkan');
-      } else {
-        const res = await apiRequest('/api/demo/start', { method: 'POST' });
-        for (const o of res.orders || []) state.orders.set(o.id, o);
-        reconcileSelection();
-        setPage('map');
-        renderAll();
-        setTimeout(() => fitAllActive({ duration: 800 }), 140);
-        toast('Simulasi 3 order aktif dimulai!');
-      }
-    } catch (err) {
-      toast(err.message || 'Gagal menjalankan simulasi', 'err');
-    }
-  }
-
-  $('#btn-demo-toggle').addEventListener('click', toggleDemo);
-  $('#btn-empty-demo').addEventListener('click', toggleDemo);
-
-  /* ==========================================================================
      NAVIGATION & INTERACTIONS
      ========================================================================== */
   function setPage(page) {
     state.page = page;
+    document.body.classList.toggle('page-is-map', page === 'map');
     $$('.page').forEach((el) => el.classList.toggle('active', el.id === `page-${page}`));
     $$('.nav-tab, .mobilebar button').forEach((btn) =>
       btn.classList.toggle('active', btn.dataset.page === page)
@@ -1276,7 +1273,7 @@
         renderMapState();
       }, 40);
     } else if (page === 'orders') {
-      renderOrdersTable();
+      renderOrdersList();
     } else if (page === 'analytics') {
       setTimeout(renderAnalytics, 30);
     } else if (page === 'add') {
@@ -1287,7 +1284,7 @@
   function renderAll({ fitInitial = false } = {}) {
     renderHeaderBadges();
     renderMapState();
-    if (state.page === 'orders') renderOrdersTable();
+    if (state.page === 'orders') renderOrdersList();
     if (state.page === 'analytics') renderAnalytics();
     if (fitInitial && map && activeOrders().length > 0) {
       fitAllActive({ duration: 600 });
@@ -1295,7 +1292,6 @@
     }
   }
 
-  // Nav buttons
   $$('.nav-tab, .mobilebar button').forEach((btn) => {
     btn.addEventListener('click', () => setPage(btn.dataset.page));
   });
@@ -1305,15 +1301,23 @@
   $('#btn-orders-add').addEventListener('click', () => setPage('add'));
   $('#btn-fit-all').addEventListener('click', () => fitAllActive());
 
-  // Inspector actions
-  $('#ic-toggle').addEventListener('click', (e) => {
-    e.stopPropagation();
-    $('#inspector-card').classList.toggle('collapsed');
-  });
+  // Mini Sheet expand/collapse toggle on mobile
+  function toggleSheet() {
+    if (window.innerWidth > 900) return;
+    state.sheetCollapsed = !state.sheetCollapsed;
+    syncSheetCollapseClass();
+  }
+  $('#ic-toggle').addEventListener('click', (e) => { e.stopPropagation(); toggleSheet(); });
+  $('#ic-handle').addEventListener('click', toggleSheet);
   $('#ic-head').addEventListener('click', (e) => {
     if (e.target.closest('button')) return;
-    if (window.innerWidth <= 900) $('#inspector-card').classList.toggle('collapsed');
+    toggleSheet();
   });
+  window.addEventListener('resize', () => {
+    syncSheetCollapseClass();
+    if (map && state.page === 'map') map.resize();
+  });
+
   $('#ic-more').addEventListener('click', () => {
     if (state.selectedId) openDetailDrawer(state.selectedId);
   });
@@ -1333,27 +1337,39 @@
     }
   });
 
-  // Orders filter & search
   $$('#status-filters .pill').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.filter = btn.dataset.filter;
       state.orderPage = 1;
       $$('#status-filters .pill').forEach((p) => p.classList.toggle('active', p === btn));
-      renderOrdersTable();
+      renderOrdersList();
     });
   });
   $('#order-search').addEventListener('input', (e) => {
     state.search = e.target.value;
     state.orderPage = 1;
-    renderOrdersTable();
+    renderOrdersList();
   });
 
-  // Keyboard Escape closes drawer
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && state.drawerOrderId) closeDetailDrawer();
   });
 
-  // Android WebView Share Bridge (registered once, never inside setPage)
+  // Android WebView Native Bridge Integration
+  function initAndroidBridgeControls() {
+    const hasNativeSettings = typeof window.AndroidBridge?.openSettings === 'function';
+    if (!hasNativeSettings) return;
+    const mapBtn = $('#btn-map-android-settings');
+    const topBtn = $('#btn-top-android-settings');
+    mapBtn.classList.remove('hidden');
+    topBtn.classList.remove('hidden');
+    const openNative = () => {
+      try { window.AndroidBridge.openSettings(); } catch {}
+    };
+    mapBtn.addEventListener('click', openNative);
+    topBtn.addEventListener('click', openNative);
+  }
+
   async function consumeSharedLink() {
     let link = null;
     try { link = window.AndroidBridge?.consumeSharedLink?.() || null; } catch {}
@@ -1365,23 +1381,27 @@
         method: 'POST',
         body: JSON.stringify({ link }),
       });
-      const first = Array.isArray(res.orders) ? res.orders[0] : res;
+      const created = Array.isArray(res.orders) ? res.orders : [res];
+      for (const o of created) state.orders.set(o.id, o);
+      const first = created[0];
       if (first) {
-        state.orders.set(first.id, first);
         state.selectedId = first.id;
         setPage('map');
         renderAll();
-        fitOrder(first);
+        if (isActiveOrder(first)) fitOrder(first);
       }
-    } catch {
+      toast('Link Grab ditambahkan');
+    } catch (err) {
       setPage('add');
       $('#add-input').value = link;
       updateDetectedUrls();
+      toast(err.message || 'Gagal menambah link otomatis', 'err');
     }
   }
   window.addEventListener('garp-shared-link', consumeSharedLink);
 
   // Boot
+  initAndroidBridgeControls();
   initMap();
   connectStream();
   consumeSharedLink();

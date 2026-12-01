@@ -1,6 +1,6 @@
-# GARP v2 — GrabFood Live Order Tracker
+# GARP v2 — GrabFood Live Order Tracker (`garpy`)
 
-Rebuild penuh **GARP** dengan backend **Node.js ≥ 22.5 zero-dependency** (`node:http` + `node:sqlite`), **Unified SSE** anti-bocor untuk multi-order aktif bersamaan, UI/UX **Light & Dark Theme** yang clean (sinkron sampai MapLibre & Chart.js), serta client **Android Jetpack Compose** yang tersinkronisasi penuh.
+Self-hosted GrabFood Live Order Tracker dengan backend **Node.js ≥ 22.5 zero-dependency** (`node:http` + `node:sqlite`), **Unified SSE** anti-bocor untuk multi-order aktif bersamaan, UI/UX **Light & Dark Theme** (Map-First Edge-to-Edge di mobile/WebView), serta app **Android WebView Wrapper** ringan.
 
 ## Fitur Utama
 
@@ -10,16 +10,16 @@ Rebuild penuh **GARP** dengan backend **Node.js ≥ 22.5 zero-dependency** (`nod
   - Decoder polyline jalan aktual presisi **`1e6`** + segmen `traffic` (`0` lancar / `1` padat).
   - Deteksi kondisi terminal gabungan (`COMPLETED`, `completeFlag=1`, `"Thanks for ordering"`), filter reset GPS `(0, 0)`, dan deteksi double-order (`plannedSteps` → `multi_stop`).
 - **Arsitektur Multi-Order Aktif Anti-Bug**
-  - **1 Unified SSE Stream (`GET /api/stream`)** untuk semua order aktif + statistik sekaligus (mengatasi bug kebocoran `EventSource` dan card saling menimpa saat ganti-ganti order aktif).
-  - **Concurrent Isolated Poller (`Promise.allSettled`)** per order dengan lock `inFlight` dan backoff `429` terpisah — 1 order yang error/lambat tidak memblokir order aktif lainnya.
+  - **1 Unified SSE Stream (`GET /api/stream`)** untuk semua order aktif + statistik sekaligus.
+  - **Concurrent Isolated Poller (`Promise.allSettled`)** per order dengan lock `inFlight` dan backoff `429` terpisah.
   - Deduplikasi berdasarkan `link`, `share_id`, dan `orderId`.
 - **UI/UX Clean + Light & Dark Theme**
-  - Peta MapLibre multi-order: setiap order aktif punya warna identitas, marker driver bergerak bersamaan, pin resto & tujuan, dan switcher pill bar + tombol **Lihat semua**.
-  - Tema **Light / Dark** tersimpan di `localStorage` dan sinkron otomatis ke style peta MapLibre & Chart.js.
-  - Zona waktu **WIB (`Asia/Jakarta`)** akurat untuk semua jam masuk/selesai, statistik harian, dan grafik 30 hari.
-  - **Simulasi 3 Order Aktif** bawaan (`POST /api/demo/start`) untuk langsung menguji skenario multi-order live di peta.
-- **Android Jetpack Compose (`android/`)**
-  - Tersinkronisasi dengan API v2 (`port 3000`), Light/Dark theme toggle, multi-order switcher + polyline canvas, analitik `status_breakdown` & top merchant, serta Android Share Intent (`Share via GARP`).
+  - **Map-First Edge-to-Edge** di mobile/WebView: tanpa topbar di halaman Peta, switcher multi-order & tombol tema mengambang tipis di atas, kartu detail default 1 baris ringkas (tap untuk expand).
+  - **Tab Pesanan Compact**: daftar 2 baris tanpa scroll kanan-kiri di mobile.
+  - **Tema Light / Dark** tersimpan di `localStorage` dan sinkron penuh ke MapLibre (`diff: false` + auto-restore layer rute) serta Chart.js.
+  - Zona waktu **WIB (`Asia/Jakarta`)** akurat untuk semua jam dan statistik.
+- **Android WebView Wrapper (`android/`)**
+  - Membungkus tampilan web GARP dengan hardware-accelerated MapLibre GL, dukungan **Share via GARP** langsung dari GrabFood (`AndroidBridge`), pengaturan URL server native, dan build APK otomatis via GitHub Actions (`.github/workflows/android-build.yml`).
 
 ## Jalankan Lokal
 
@@ -29,17 +29,15 @@ node server.mjs
 # http://localhost:3000
 ```
 
-Jalankan unit & integration tests:
+Jalankan test:
 
 ```bash
 npm test
 ```
 
-## Jalankan dengan Docker
+## Deployment & Build APK
 
-```bash
-docker compose up -d --build
-```
+Lihat panduan lengkap di **[DEPLOY.md](./DEPLOY.md)** (Docker Compose, systemd, Caddy/Nginx SSE, Cloudflare Tunnel, Railway/Render, dan download APK dari GitHub Actions).
 
 ## Endpoint API
 
@@ -54,5 +52,3 @@ docker compose up -d --build
 | `GET` | `/api/stats` | Statistik WIB (`today_count`, `daily`, `top_merchants`, `status_breakdown`, `avg_eta_seconds`) |
 | `GET` | `/api/stream` | Unified SSE untuk semua pesanan & statistik |
 | `GET` | `/api/orders/:id/stream` | SSE per-order (kompatibilitas) |
-| `POST` | `/api/demo/start` | Mulai simulasi 3 order aktif bersamaan |
-| `POST` | `/api/demo/clear` | Hapus semua order simulasi |
