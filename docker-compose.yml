@@ -1,0 +1,17 @@
+services:
+  garp:
+    build: .
+    container_name: garp
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      - HOST=0.0.0.0
+      - PORT=3000
+      - GARP_DATA_DIR=/data
+      - GARP_POLL_MS=5000
+    volumes:
+      - garp-data:/data
+
+volumes:
+  garp-data:

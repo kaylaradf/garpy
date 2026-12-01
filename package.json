@@ -1,0 +1,14 @@
+{
+  "name": "garp",
+  "version": "2.0.0",
+  "description": "GARP — Self-hosted GrabFood Live Order Tracker (zero-dependency Node.js + SQLite + MapLibre + Android Compose)",
+  "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "dev": "node --watch server.mjs",
+    "test": "node --test test/*.test.mjs"
+  }
+}
