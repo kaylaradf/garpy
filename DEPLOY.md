@@ -128,13 +128,20 @@ cloudflared tunnel --url http://127.0.0.1:3000
 
 ## Build & Hubungkan Aplikasi Android (`android/`)
 
+### Opsi A — Download Langsung dari GitHub Actions (Tanpa Android Studio)
+1. Buka tab **Actions** → workflow **Build Android APK** di repo `kaylaradf/garpy`.
+2. Klik run terbaru (atau klik **Run workflow** untuk trigger manual).
+3. Download artifact **`garp-debug-apk`** lalu install `app-debug.apk` di HP Android kamu.
+
+### Opsi B — Build Lokal
 1. Buka folder `android/` di **Android Studio** (JDK 17, Android SDK 35).
-2. Build debug APK:
+2. Atau build lewat Gradle:
    ```bash
    cd android
-   ./gradlew assembleDebug
+   gradle assembleDebug
    ```
    Hasil APK: `android/app/build/outputs/apk/debug/app-debug.apk`.
-3. Setelah terpasang di HP:
-   - Buka GARP → ketuk ikon **Settings (⚙)** di kanan atas → masukkan URL server deployment kamu (misal `https://track.domainkamu.com` atau `http://192.168.1.10:3000` untuk LAN).
-   - Dari aplikasi GrabFood, ketuk **Share** → pilih **GARP** agar link order langsung masuk dan mulai dipantau!
+
+### Konfigurasi di HP
+- Buka GARP → ketuk ikon **Settings (⚙)** di kanan atas → masukkan URL server deployment kamu (misal `https://track.domainkamu.com` atau `http://192.168.1.10:3000` untuk LAN).
+- Dari aplikasi GrabFood, ketuk **Share** → pilih **GARP** agar link order langsung masuk dan mulai dipantau!
