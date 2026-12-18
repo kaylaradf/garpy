@@ -1454,4 +1454,13 @@
   initMap();
   connectStream();
   consumeSharedLink();
+
+  // Tell the native wrapper the page actually painted. MainActivity shows its
+  // retry card if this signal never arrives, so a broken deploy can no longer
+  // present as a silent white screen.
+  try {
+    if (window.AndroidBridge && typeof window.AndroidBridge.pageReady === 'function') {
+      window.AndroidBridge.pageReady();
+    }
+  } catch {}
 })();

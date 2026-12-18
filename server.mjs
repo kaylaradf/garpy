@@ -2,6 +2,7 @@
 // Zero npm dependencies: built-in node:http + node:sqlite + unified SSE.
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -146,7 +147,7 @@ async function handleApi(req, res, url) {
   return sendJson(res, 404, { error: 'Endpoint tidak ditemukan' });
 }
 
-async function serveStatic(res, pathname) {
+async function serveStatic(res, req, pathname) {
   const safePath = path.normalize(path.join(PUBLIC_DIR, pathname));
   if (!safePath.startsWith(PUBLIC_DIR)) {
     res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
@@ -155,12 +156,37 @@ async function serveStatic(res, pathname) {
   try {
     const data = await readFile(safePath);
     const ext = path.extname(safePath).toLowerCase();
+    // App code (html/js/css) must revalidate every load: a redeploy that leaves a
+    // stale app.js cached is exactly how a fixed server keeps serving a white screen.
+    // Vendored third-party libs are content-stable, so they may be cached hard.
+    const isVendor = pathname.startsWith('/vendor/');
+    const mustRevalidate = !isVendor;
+    const etag = `"${createHash('sha1').update(data).digest('base64url')}"`;
+    const cacheControl = mustRevalidate ? 'no-cache' : 'public, max-age=86400';
+
+    if (req && req.headers['if-none-match'] === etag) {
+      res.writeHead(304, { etag, 'cache-control': cacheControl });
+      return res.end();
+    }
+
     res.writeHead(200, {
       'content-type': MIME[ext] || 'application/octet-stream',
-      'cache-control': ext === '.html' ? 'no-cache' : 'public, max-age=300',
+      'cache-control': cacheControl,
+      etag,
     });
     res.end(data);
   } catch {
+    // SPA fallback ONLY for navigation requests (no file extension).
+    // Previously every missing asset (/vendor/maplibre-gl.js, /styles.css) returned
+    // index.html with text/html, so the WebView got HTML where it expected JS/CSS:
+    // the script threw, MapLibre was undefined, and the page rendered blank white
+    // with no error anywhere. Missing assets must 404 loudly instead.
+    const ext = path.extname(pathname);
+    if (ext && ext !== '.html') {
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end(`Not found: ${pathname}`);
+      return;
+    }
     try {
       const index = await readFile(path.join(PUBLIC_DIR, 'index.html'));
       res.writeHead(200, { 'content-type': MIME['.html'], 'cache-control': 'no-cache' });
@@ -184,7 +210,7 @@ export function createServer() {
       }
       if (req.method === 'GET' || req.method === 'HEAD') {
         const target = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname);
-        return await serveStatic(res, target);
+        return await serveStatic(res, req, target);
       }
       res.writeHead(405);
       res.end();
