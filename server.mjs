@@ -161,6 +161,17 @@ async function serveStatic(res, pathname) {
     });
     res.end(data);
   } catch {
+    // SPA fallback ONLY for navigation requests (no file extension).
+    // Previously every missing asset (/vendor/maplibre-gl.js, /styles.css) returned
+    // index.html with text/html, so the WebView got HTML where it expected JS/CSS:
+    // the script threw, MapLibre was undefined, and the page rendered blank white
+    // with no error anywhere. Missing assets must 404 loudly instead.
+    const ext = path.extname(pathname);
+    if (ext && ext !== '.html') {
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end(`Not found: ${pathname}`);
+      return;
+    }
     try {
       const index = await readFile(path.join(PUBLIC_DIR, 'index.html'));
       res.writeHead(200, { 'content-type': MIME['.html'], 'cache-control': 'no-cache' });

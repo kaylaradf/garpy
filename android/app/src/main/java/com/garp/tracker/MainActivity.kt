@@ -202,6 +202,7 @@ class MainActivity : ComponentActivity() {
                                         super.onPageStarted(view, url, favicon)
                                         pageLoaded = false
                                         loadError = null
+                                        pairSettled = false
                                         // Track the real page origin. Bridge calls are rejected unless
                                         // this matches the configured GARP server host.
                                         currentPageHost = url?.let { runCatching { Uri.parse(it).host }.getOrNull() }
@@ -230,6 +231,7 @@ class MainActivity : ComponentActivity() {
                                         if (pendingSharedLink != null) {
                                             dispatchSharedLinkToWeb()
                                         }
+                                        watchPageHealth()
                                     }
 
                                     override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
@@ -364,11 +366,38 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @Volatile
+    private var pairSettled = false
+
+    /**
+     * Native-side page health check. `app.js` calls pageReady() once it has booted.
+     * If it never arrives the WebView rendered nothing usable (bad deploy, missing
+     * asset, broken JS) and the native retry card is shown instead of white screen.
+     */
+    private fun watchPageHealth() {
+        pairSettled = false
+        window.decorView.postDelayed({
+            if (pairSettled) return@postDelayed
+            if (isFinishing || isDestroyed) return@postDelayed
+            if (loadError == null) {
+                loadError = "Halaman GARP tidak selesai dimuat. Server membalas, " +
+                    "tetapi tampilan web gagal dijalankan. Periksa versi WebView / System WebView di Play Store."
+            }
+        }, PAGE_HEALTH_TIMEOUT_MS)
+    }
+
     inner class AndroidBridge {
         private fun isTrustedPage(): Boolean {
             val host = serverHost() ?: return false
             val page = currentPageHost ?: return false
             return page.equals(host, ignoreCase = true)
+        }
+
+        @JavascriptInterface
+        fun pageReady() {
+            if (!isTrustedPage()) return
+            pairSettled = true
+            runOnUiThread { loadError = null }
         }
 
         @JavascriptInterface
@@ -391,6 +420,7 @@ class MainActivity : ComponentActivity() {
         const val PREF_LAST_SHARED_LINK = "garp_last_shared_link"
         const val DEFAULT_SERVER_URL = "http://10.0.2.2:3000"
         const val BRIDGE_NAME = "AndroidBridge"
+        private const val PAGE_HEALTH_TIMEOUT_MS = 6000L
 
         // Grab share text often has trailing prose. Capture only the URL itself:
         // no whitespace/newline, and stop before closing punctuation.
